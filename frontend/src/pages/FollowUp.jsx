@@ -54,7 +54,7 @@ function EditRowModal({ record, onClose, onSave }) {
     teknisi: record.teknisi || '',
     no_hp: record.no_hp || '',
     cabang: record.cabang || 'BJM',
-    kategori_q: record.kategori_q || 'Q1',
+    kategori_q: record.kategori_q ?? '',
     status_rtj: record.status_rtj || 'Scheduled',
     detail_kendala: record.detail_kendala || '',
     keterangan: record.keterangan || '',
@@ -169,6 +169,7 @@ function EditRowModal({ record, onClose, onSave }) {
             <div>
               <label className={labelClass}>Kategori</label>
               <select className={fieldClass} value={form.kategori_q} onChange={e => setForm(f => ({...f, kategori_q: e.target.value}))}>
+                <option value="">— Kosong —</option>
                 {CATEGORY_OPTIONS.map(q => <option key={q} value={q}>{q}</option>)}
               </select>
             </div>
@@ -422,7 +423,13 @@ export default function FollowUp() {
       if (respon === 'DIANGKAT' && !isTerhubung) return false;
       if (respon === 'TIDAK_DIANGKAT' && isTerhubung) return false;
     }
-    if (kategoriQ !== 'ALL' && r.kategori_q !== kategoriQ) return false;
+    if (kategoriQ !== 'ALL') {
+      if (kategoriQ === '__EMPTY__') {
+        if (r.kategori_q) return false;
+      } else if (r.kategori_q !== kategoriQ) {
+        return false;
+      }
+    }
     return true;
   });
 
@@ -726,6 +733,7 @@ export default function FollowUp() {
                 className="w-full text-xs rounded-xl border-slate-200 bg-slate-50 p-2 border font-bold text-slate-800"
               >
                 <option value="ALL">Semua Kategori</option>
+                <option value="__EMPTY__">— Kosong —</option>
                 {CATEGORY_OPTIONS.map(q => <option key={q} value={q}>{q}</option>)}
               </select>
             </div>
@@ -927,7 +935,7 @@ export default function FollowUp() {
                         <td className="px-3 py-2 text-slate-700">{r.fo || '-'}</td>
                         <td className="px-3 py-2 text-slate-600">{r.teknisi || '-'}</td>
                         <td className="px-3 py-2 text-center">
-                          <CategoryBadge category={r.kategori_q || 'Q1'} />
+                          {r.kategori_q ? <CategoryBadge category={r.kategori_q} /> : <span className="text-slate-400">-</span>}
                         </td>
                         <td className="px-3 py-2 text-slate-600 max-w-sm truncate" title={r.detail_kendala || r.keterangan}>
                           {r.detail_kendala || r.keterangan || 'HASIL SERVICE OK'}
