@@ -410,7 +410,13 @@ export default function FollowUp() {
         String(r.model || '').toLowerCase().includes(s);
       if (!match) return false;
     }
-    if (cabang !== 'ALL' && r.cabang !== cabang) return false;
+    if (cabang !== 'ALL') {
+      if (cabang === 'TMS') {
+        if (r.cabang !== 'TMS' && r.cabang !== 'BKT') return false;
+      } else if (r.cabang !== cabang) {
+        return false;
+      }
+    }
     if (respon !== 'ALL') {
       const isTerhubung = r.status_rtj === 'Completed' || r.status_rtj === 'Rescheduled';
       if (respon === 'DIANGKAT' && !isTerhubung) return false;

@@ -1752,22 +1752,31 @@ export const db = {
 
     // Helper to identify branch
     const getBranch = (r) => {
-      if (r.cabang && ['BJM', 'SP', 'BKT', 'TMS'].includes(String(r.cabang).toUpperCase().trim())) {
-        return String(r.cabang).toUpperCase().trim();
+      const explicit = String(r.cabang || '').toUpperCase().trim();
+      if (['SP', 'BKT', 'TMS'].includes(explicit)) {
+        return explicit;
       }
-      const saUpper = String(r.sa || '').toUpperCase();
+      const saUpper = String(r.sa || '').toUpperCase().trim();
       const srvUpper = String(r.service || '').toUpperCase();
       const ketUpper = String(r.keterangan || '').toUpperCase();
       const tipeUpper = String(r.tipe_pekerjaan || r.pekerjaan || '').toUpperCase();
       const comb = `${saUpper} ${srvUpper} ${ketUpper} ${tipeUpper}`;
 
+      if (
+        /\bSP\b/.test(saUpper) ||
+        saUpper.startsWith('SP ') ||
+        comb.includes('SERVICE POINT') ||
+        comb.includes('BENUA ANYAR') ||
+        comb.includes('BANUA ANYAR') ||
+        comb.includes('KM2') || comb.includes('KM 2') || comb.includes('KM.2') ||
+        comb.includes('PLH') || comb.includes('PELAIHARI') ||
+        comb.includes('BATUBARA') || comb.includes('BTL') || comb.includes('BATULICIN') ||
+        comb.includes('KTB') || comb.includes('KOTABARU') ||
+        comb.includes('MRB') || comb.includes('MARABAHAN')
+      ) return 'SP';
+
+      if (/\bBKT\b/.test(saUpper) || comb.includes('BKT')) return 'BKT';
       if (comb.includes('TMS') || comb.includes('TOYOTA MOBILE SERVICE') || comb.includes('MOBILE SERVICE')) return 'TMS';
-      if (comb.includes('KM2') || comb.includes('KM 2') || comb.includes('KM.2')) return 'SP';
-      if (comb.includes('PLH') || comb.includes('PELAIHARI')) return 'SP';
-      if (comb.includes('BATUBARA') || comb.includes('BTL') || comb.includes('BATULICIN')) return 'SP';
-      if (comb.includes('KTB') || comb.includes('KOTABARU')) return 'SP';
-      if (comb.includes('MRB') || comb.includes('MARABAHAN')) return 'SP';
-      if (comb.includes('BKT')) return 'BKT';
       return 'BJM';
     };
 
@@ -1777,7 +1786,14 @@ export const db = {
     if (periode_mulai) records = records.filter(r => r.tanggal_service >= periode_mulai);
     if (periode_selesai) records = records.filter(r => r.tanggal_service <= periode_selesai);
     if (cabang && cabang !== 'ALL') {
-      records = records.filter(r => getBranch(r) === cabang);
+      if (cabang === 'TMS') {
+        records = records.filter(r => {
+          const br = getBranch(r);
+          return br === 'TMS' || br === 'BKT';
+        });
+      } else {
+        records = records.filter(r => getBranch(r) === cabang);
+      }
     }
 
     const total = records.length;
