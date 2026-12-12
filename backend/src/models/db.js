@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createClient } from '@supabase/supabase-js';
+import { put as blobPut, get as blobGet } from '@vercel/blob';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import dotenv from 'dotenv';
@@ -842,6 +843,93 @@ function saveStore(data) {
   }
 }
 
+// ─── Vercel Blob Persistent Store ──────────────────────────────────────────────
+const BLOB_STORE_PATH = 'rtj_store.json';
+const isBlobEnabled = Boolean(process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
+let lastBlobSyncAt = 0;
+const BLOB_CACHE_TTL_MS = 1500;
+let pendingBlobLoad = null;
+
+function normalizeParsedStore(parsed) {
+  if (!parsed || typeof parsed !== 'object') return loadStore();
+  if (!Array.isArray(parsed.users)) parsed.users = [...initialUsers];
+  if (!Array.isArray(parsed.rtj)) parsed.rtj = [];
+  if (!Array.isArray(parsed.history)) parsed.history = [];
+  if (!Array.isArray(parsed.notifications)) parsed.notifications = [];
+
+  const hendri = parsed.users.find(u => u.username?.toUpperCase() === 'HENDRI');
+  if (!hendri) {
+    parsed.users.push(initialUsers[0]);
+  }
+  const debby = parsed.users.find(u => u.username?.toUpperCase() === 'DEBBY');
+  if (!debby) {
+    parsed.users.push(initialUsers[1]);
+  }
+  if (!parsed.rtj_initialized) {
+    parsed.rtj_initialized = true;
+  }
+  return parsed;
+}
+
+async function ensureStoreLoaded(force = false) {
+  if (!isBlobEnabled) {
+    return loadStore();
+  }
+
+  if (!force && inMemoryStore && (Date.now() - lastBlobSyncAt < BLOB_CACHE_TTL_MS)) {
+    return inMemoryStore;
+  }
+
+  if (!force && pendingBlobLoad) {
+    return pendingBlobLoad;
+  }
+
+  const fetchFromBlob = async () => {
+    try {
+      const result = await blobGet(BLOB_STORE_PATH, { access: 'private' });
+      if (result && result.stream) {
+        const text = await new Response(result.stream).text();
+        const parsed = normalizeParsedStore(JSON.parse(text));
+        saveStore(parsed);
+        lastBlobSyncAt = Date.now();
+        return parsed;
+      }
+    } catch (err) {
+      const msg = String(err?.message || '').toLowerCase();
+      if (err?.name === 'BlobNotFoundError' || msg.includes('not found') || msg.includes('404')) {
+        const local = loadStore();
+        await saveStoreAsync(local);
+        return local;
+      }
+      console.warn('[Blob] Failed to load rtj_store.json, using local cache:', err.message);
+    }
+    return loadStore();
+  };
+
+  pendingBlobLoad = fetchFromBlob().finally(() => {
+    pendingBlobLoad = null;
+  });
+  return pendingBlobLoad;
+}
+
+async function saveStoreAsync(data) {
+  saveStore(data);
+  if (!isBlobEnabled) return;
+
+  try {
+    await blobPut(BLOB_STORE_PATH, JSON.stringify(data), {
+      access: 'private',
+      allowOverwrite: true,
+      addRandomSuffix: false,
+      contentType: 'application/json'
+    });
+    lastBlobSyncAt = Date.now();
+  } catch (err) {
+    console.error('[Blob] Failed to persist rtj_store.json:', err.message);
+    throw err;
+  }
+}
+
 function sanitizeRTJForSupabase(item, fallbackRecord = {}) {
   const allowedCols = [
     'id', 'no_urut', 'kategori_q', 'tanggal_service', 'no_wo', 'no_polisi',
@@ -922,7 +1010,7 @@ export const db = {
         .maybeSingle();
       if (!error && data) return data;
     }
-    const store = loadStore();
+    const store = await ensureStoreLoaded();
     return store.users.find(u => u.username.toUpperCase() === cleanUsername) || null;
   },
 
@@ -935,7 +1023,7 @@ export const db = {
         .maybeSingle();
       if (!error && data) return data;
     }
-    const store = loadStore();
+    const store = await ensureStoreLoaded();
     return store.users.find(u => u.id === id) || null;
   },
 
@@ -944,7 +1032,7 @@ export const db = {
       const { data, error } = await supabase.from('users').select('id, username, nama, role, created_at');
       if (!error && data) return data;
     }
-    const store = loadStore();
+    const store = await ensureStoreLoaded();
     return store.users.map(({ password_hash, ...rest }) => rest);
   },
 
@@ -965,15 +1053,15 @@ export const db = {
       if (!error && data) return data;
     }
 
-    const store = loadStore();
+    const store = await ensureStoreLoaded(true);
     store.users.push(newUser);
-    saveStore(store);
+    await saveStoreAsync(store);
     const { password_hash, ...safeUser } = newUser;
     return safeUser;
   },
 
   async updateUser(id, updateData) {
-    const store = loadStore();
+    const store = await ensureStoreLoaded(true);
     const index = store.users.findIndex(u => u.id === id);
     if (index === -1) return null;
 
@@ -983,7 +1071,7 @@ export const db = {
       store.users[index].password_hash = bcrypt.hashSync(updateData.password, 10);
     }
     store.users[index].updated_at = new Date().toISOString();
-    saveStore(store);
+    await saveStoreAsync(store);
 
     if (supabase) {
       const updatePayload = { ...updateData };
@@ -999,10 +1087,10 @@ export const db = {
   },
 
   async deleteUser(id) {
-    const store = loadStore();
+    const store = await ensureStoreLoaded(true);
     const beforeCount = store.users.length;
     store.users = store.users.filter(u => u.id !== id);
-    saveStore(store);
+    await saveStoreAsync(store);
 
     if (supabase) {
       await supabase.from('users').delete().eq('id', id);
@@ -1055,7 +1143,7 @@ export const db = {
       }
     }
 
-    const store = loadStore();
+    const store = await ensureStoreLoaded();
     let records = [...store.rtj];
 
     // Filter SA
@@ -1139,7 +1227,7 @@ export const db = {
       }
     }
 
-    const store = loadStore();
+    const store = await ensureStoreLoaded();
     const rtj = store.rtj.find(r => r.id === id);
     if (!rtj) return null;
 
@@ -1158,7 +1246,7 @@ export const db = {
         if (maxRow?.no_urut) highestNo = Number(maxRow.no_urut) || 0;
       } catch (e) {}
     }
-    const store = loadStore();
+    const store = await ensureStoreLoaded(true);
     if (store.rtj?.length > 0) {
       highestNo = Math.max(highestNo, ...store.rtj.map(r => r.no_urut || 0));
     }
@@ -1231,7 +1319,7 @@ export const db = {
     });
     if (store.notifications.length > 100) store.notifications.length = 100;
 
-    saveStore(store);
+    await saveStoreAsync(store);
 
     if (supabase) {
       try {
@@ -1267,7 +1355,7 @@ export const db = {
       }
     }
 
-    const store = loadStore();
+    const store = await ensureStoreLoaded(true);
     let index = store.rtj.findIndex(r => r.id === id);
     if (!oldRecord && index !== -1) {
       oldRecord = { ...store.rtj[index] };
@@ -1366,7 +1454,7 @@ export const db = {
     });
     if (store.notifications.length > 100) store.notifications.length = 100;
 
-    saveStore(store);
+    await saveStoreAsync(store);
 
     if (supabase) {
       try {
@@ -1422,7 +1510,7 @@ export const db = {
       }
     }
 
-    const store = loadStore();
+    const store = await ensureStoreLoaded(true);
     const beforeCount = store.rtj.length;
     if (!target) {
       target = store.rtj.find(r => r.id === id);
@@ -1444,18 +1532,18 @@ export const db = {
       });
       if (store.notifications.length > 100) store.notifications.length = 100;
     }
-    saveStore(store);
+    await saveStoreAsync(store);
 
     const wasDeleted = supaDeleted || (store.rtj.length < beforeCount) || Boolean(target);
     return wasDeleted;
   },
 
   async deleteAllRTJ() {
-    const store = loadStore();
+    const store = await ensureStoreLoaded(true);
     const deletedCount = store.rtj.length;
     store.rtj = [];
     store.history = [];
-    saveStore(store);
+    await saveStoreAsync(store);
 
     if (supabase) {
       try {
@@ -1492,7 +1580,7 @@ export const db = {
       }
     }
 
-    const store = loadStore();
+    const store = await ensureStoreLoaded(true);
     const idSet = new Set(ids);
     const beforeCount = store.rtj.length;
     store.rtj = store.rtj.filter(r => !idSet.has(r.id));
@@ -1510,7 +1598,7 @@ export const db = {
     });
     if (store.notifications.length > 100) store.notifications.length = 100;
 
-    saveStore(store);
+    await saveStoreAsync(store);
     return Math.max(supaDeletedCount, beforeCount - store.rtj.length, ids.length);
   },
 
@@ -1522,7 +1610,7 @@ export const db = {
         if (maxRow?.no_urut) highestNo = Number(maxRow.no_urut) || 0;
       } catch (e) {}
     }
-    const store = loadStore();
+    const store = await ensureStoreLoaded(true);
     if (store.rtj?.length > 0) {
       highestNo = Math.max(highestNo, ...store.rtj.map(r => r.no_urut || 0));
     }
@@ -1599,7 +1687,7 @@ export const db = {
       if (store.notifications.length > 100) store.notifications.length = 100;
     }
 
-    saveStore(store);
+    await saveStoreAsync(store);
 
     if (supabase) {
       try {
@@ -1649,16 +1737,16 @@ export const db = {
           console.log('[getDashboardSummary] Loaded', records.length, 'records from Supabase');
         } else {
           console.warn('[getDashboardSummary] Supabase error, fallback to local:', error?.message);
-          const store = loadStore();
+          const store = await ensureStoreLoaded();
           records = [...store.rtj];
         }
       } catch (err) {
         console.warn('[getDashboardSummary] Supabase exception, fallback to local:', err.message);
-        const store = loadStore();
+        const store = await ensureStoreLoaded();
         records = [...store.rtj];
       }
     } else {
-      const store = loadStore();
+      const store = await ensureStoreLoaded();
       records = [...store.rtj];
     }
 
@@ -1882,7 +1970,7 @@ export const db = {
           console.log('[getDashboardCharts] Loaded', allData.length, 'records from Supabase');
         } else {
           console.warn('[getDashboardCharts] Supabase error, fallback to local:', allErr?.message);
-          const store = loadStore();
+          const store = await ensureStoreLoaded();
           allRtjForOptions = [...store.rtj];
           records = allRtjForOptions.filter(r => {
             if (sa && sa !== 'ALL' && r.sa?.toLowerCase() !== sa.toLowerCase()) return false;
@@ -1894,7 +1982,7 @@ export const db = {
         }
       } catch (err) {
         console.warn('[getDashboardCharts] Supabase exception, fallback to local:', err.message);
-        const store = loadStore();
+        const store = await ensureStoreLoaded();
         allRtjForOptions = [...store.rtj];
         records = allRtjForOptions.filter(r => {
           if (sa && sa !== 'ALL' && r.sa?.toLowerCase() !== sa.toLowerCase()) return false;
@@ -1905,7 +1993,7 @@ export const db = {
         });
       }
     } else {
-      const store = loadStore();
+      const store = await ensureStoreLoaded();
       allRtjForOptions = [...store.rtj];
       records = allRtjForOptions.filter(r => {
         if (sa && sa !== 'ALL' && r.sa?.toLowerCase() !== sa.toLowerCase()) return false;
@@ -2195,7 +2283,7 @@ export const db = {
   },
 
   async getNotifications({ user, limit = 40 } = {}) {
-    const store = loadStore();
+    const store = await ensureStoreLoaded();
     const notifs = [...(store.notifications || [])]
       .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
       .slice(0, Number(limit));
@@ -2217,7 +2305,7 @@ export const db = {
   },
 
   async markNotificationAsRead({ id, all = false, user } = {}) {
-    const store = loadStore();
+    const store = await ensureStoreLoaded(true);
     const userId = user?.id || user?.username;
     if (!userId) return false;
 
@@ -2238,7 +2326,7 @@ export const db = {
         }
       }
     }
-    saveStore(store);
+    await saveStoreAsync(store);
     return true;
   }
 };

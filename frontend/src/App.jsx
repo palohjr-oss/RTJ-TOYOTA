@@ -14,11 +14,11 @@ import UserManagement from './pages/UserManagement';
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      refetchOnWindowFocus: false,
+      refetchOnWindowFocus: true,
       retry: 1,
-      staleTime: 5 * 60 * 1000,   // 5 menit - data tetap segar, tidak refetch terus
-      gcTime: 10 * 60 * 1000,     // 10 menit - cache tetap di memory
-      refetchOnMount: false,       // Tidak refetch saat komponen mount jika data masih segar
+      staleTime: 30 * 1000,        // 30 detik
+      gcTime: 10 * 60 * 1000,      // 10 menit - cache tetap di memory
+      refetchOnMount: true,        // Selalu cek pembaruan saat berpindah halaman
     },
   },
 });

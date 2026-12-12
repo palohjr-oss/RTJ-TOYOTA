@@ -17,7 +17,8 @@ import {
   FileSpreadsheet,
   Building2,
   Calendar,
-  Sparkles
+  Sparkles,
+  RefreshCw
 } from 'lucide-react';
 import api from '../api/client';
 import StatusBadge from '../components/common/StatusBadge';
@@ -57,6 +58,8 @@ export default function Dashboard() {
       return res.data.data;
     },
     placeholderData: (previousData) => previousData,
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
 
   const filterOptions = chartData?.filterOptions || {
@@ -150,6 +153,7 @@ export default function Dashboard() {
     // Keep previous data visible while fetching new data (no blinking/skeleton)
     placeholderData: (previousData) => previousData,
     staleTime: 0,
+    refetchOnMount: 'always',
     refetchOnWindowFocus: true,
   });
 
@@ -253,6 +257,17 @@ export default function Dashboard() {
               <FileSpreadsheet className="w-4 h-4 text-blue-400" />
               <span>Statistik RTJ</span>
             </Link>
+
+            <button
+              type="button"
+              onClick={handleRefreshAll}
+              disabled={isFetching}
+              className="flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold border border-slate-700 transition-all shadow-md active:scale-95 disabled:opacity-60 cursor-pointer"
+              title="Muat ulang data terbaru"
+            >
+              <RefreshCw className={`w-4 h-4 text-amber-400 ${isFetching ? 'animate-spin' : ''}`} />
+              <span>{isFetching ? 'Memuat...' : 'Refresh'}</span>
+            </button>
           </div>
         </div>
 
@@ -674,22 +689,30 @@ export default function Dashboard() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800 font-bold text-slate-900 text-center">
-                  {baseline.scrComposition.map((row, idx) => (
-                    <tr key={idx} className="hover:bg-yellow-50/50">
-                      <td className="px-4 py-2 text-left font-black bg-slate-100 border-r border-slate-800">
-                        {row.name}
-                      </td>
-                      <td className="px-4 py-2 bg-yellow-200 font-black border-r border-slate-800 text-slate-950">
-                        {row.firRate}
-                      </td>
-                      <td className="px-4 py-2 bg-yellow-100 font-black border-r border-slate-800 text-slate-950">
-                        {row.komposisiScr}
-                      </td>
-                      <td className="px-4 py-2 bg-yellow-100 font-black text-slate-950">
-                        {row.komposisiNoScr}
-                      </td>
-                    </tr>
-                  ))}
+                  {baseline.scrComposition.map((row, idx) => {
+                    const branchCode = row.name === 'BANJARMASIN' ? 'BJM' : row.name === 'SERVICE POINT' ? 'SP' : 'BKT';
+                    return (
+                      <tr
+                        key={idx}
+                        onClick={() => openDrillDown(`Unit Cabang ${row.name}`, r => r.cabang === branchCode)}
+                        className="hover:bg-yellow-50 cursor-pointer transition-colors"
+                        title={`Klik untuk rincian unit ${row.name}`}
+                      >
+                        <td className="px-4 py-2 text-left font-black bg-slate-100 border-r border-slate-800 underline-offset-2 hover:underline">
+                          {row.name}
+                        </td>
+                        <td className="px-4 py-2 bg-yellow-200 font-black border-r border-slate-800 text-slate-950">
+                          {row.firRate}
+                        </td>
+                        <td className="px-4 py-2 bg-yellow-100 font-black border-r border-slate-800 text-slate-950">
+                          {row.komposisiScr}
+                        </td>
+                        <td className="px-4 py-2 bg-yellow-100 font-black text-slate-950">
+                          {row.komposisiNoScr}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -732,21 +755,51 @@ export default function Dashboard() {
                     else if (isTidakTerhubung) rowBg = 'bg-blue-100/70 font-bold';
                     else if (isNeg) rowBg = 'bg-red-50/60';
 
+                    const getKpiFilter = (branchFilter) => {
+                      return (r) => {
+                        if (branchFilter && r.cabang !== branchFilter) return false;
+                        if (isTotalEntry || isHarusFU) return true;
+                        if (isBerhasil) return r.status_rtj === 'Completed' || r.status_rtj === 'Rescheduled';
+                        if (isPuas) return r.status_rtj === 'Completed';
+                        if (isTidakTerhubung) return r.status_rtj === 'Pending';
+                        const qMatch = String(row.kpi || '').match(/Q([1-6])/);
+                        if (qMatch) {
+                          return r.kategori_q === `Q${qMatch[1]}` && (r.status_rtj === 'Rescheduled' || r.status_rtj === 'Pending');
+                        }
+                        return true;
+                      };
+                    };
+
                     return (
                       <tr key={idx} className={`${rowBg} hover:bg-blue-50/80 transition-colors`}>
-                        <td className={`px-4 py-2 text-left border-r-2 border-slate-800 ${isNeg ? 'text-slate-900 font-semibold' : 'font-bold'}`}>
+                        <td
+                          onClick={() => !isRate && openDrillDown(`${row.kpi} (TOTAL)`, getKpiFilter(null))}
+                          className={`px-4 py-2 text-left border-r-2 border-slate-800 ${!isRate ? 'cursor-pointer hover:underline' : ''} ${isNeg ? 'text-slate-900 font-semibold' : 'font-bold'}`}
+                        >
                           {row.kpi}
                         </td>
-                        <td className={`px-3 py-2 border-r border-slate-300 ${isNeg && row.bjm > 0 ? 'text-red-600 font-black' : ''}`}>
+                        <td
+                          onClick={() => !isRate && openDrillDown(`${row.kpi} (BJM)`, getKpiFilter('BJM'))}
+                          className={`px-3 py-2 border-r border-slate-300 ${!isRate ? 'cursor-pointer hover:bg-blue-100/80' : ''} ${isNeg && row.bjm > 0 ? 'text-red-600 font-black' : ''}`}
+                        >
                           {row.bjm}
                         </td>
-                        <td className={`px-3 py-2 border-r border-slate-300 ${isNeg && row.sp > 0 ? 'text-red-600 font-black' : ''}`}>
+                        <td
+                          onClick={() => !isRate && openDrillDown(`${row.kpi} (SP)`, getKpiFilter('SP'))}
+                          className={`px-3 py-2 border-r border-slate-300 ${!isRate ? 'cursor-pointer hover:bg-blue-100/80' : ''} ${isNeg && row.sp > 0 ? 'text-red-600 font-black' : ''}`}
+                        >
                           {row.sp}
                         </td>
-                        <td className={`px-3 py-2 border-r-2 border-slate-800 ${isNeg && row.bkt > 0 ? 'text-red-600 font-black' : ''}`}>
+                        <td
+                          onClick={() => !isRate && openDrillDown(`${row.kpi} (BKT)`, getKpiFilter('BKT'))}
+                          className={`px-3 py-2 border-r-2 border-slate-800 ${!isRate ? 'cursor-pointer hover:bg-blue-100/80' : ''} ${isNeg && row.bkt > 0 ? 'text-red-600 font-black' : ''}`}
+                        >
                           {row.bkt}
                         </td>
-                        <td className={`px-4 py-2 bg-blue-100/50 font-black text-slate-950 ${isNeg && row.total > 0 ? 'text-red-600' : ''}`}>
+                        <td
+                          onClick={() => !isRate && openDrillDown(`${row.kpi} (TOTAL)`, getKpiFilter(null))}
+                          className={`px-4 py-2 bg-blue-100/50 font-black text-slate-950 ${!isRate ? 'cursor-pointer hover:bg-blue-200/80' : ''} ${isNeg && row.total > 0 ? 'text-red-600' : ''}`}
+                        >
                           {row.total}
                         </td>
                       </tr>
@@ -803,7 +856,15 @@ export default function Dashboard() {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {drillDownModal.items.map((r, idx) => (
-                      <tr key={r.id || idx} className="hover:bg-slate-50">
+                      <tr
+                        key={r.id || idx}
+                        onClick={() => {
+                          setDrillDownModal(null);
+                          setStatusModalRtj(r);
+                        }}
+                        className="hover:bg-blue-50/80 cursor-pointer transition-colors"
+                        title="Klik untuk ubah status Follow-Up"
+                      >
                         <td className="px-3 py-2 text-slate-500 font-bold">{idx + 1}</td>
                         <td className="px-3 py-2 font-bold text-blue-700">{r.no_polisi}</td>
                         <td className="px-3 py-2 font-semibold text-slate-900">{r.nama_customer}</td>
